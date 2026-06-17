@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Notifications Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .notification-card {
+      transition: all 0.3s ease;
+    }
+    .notification-card:hover {
+      box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+    }
+    .badge-new {
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.6; }
+    }
+    .loader {
+      border: 4px solid #f3f3f3;
+      border-top: 4px solid #3498db;
+      border-radius: 50%;
+      width: 30px;
+      height: 30px;
+      animation: spin 1s linear infinite;
+    }
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body class="bg-gray-100">
+  <div class="min-h-screen p-4 md:p-6">
+    <div class="max-w-3xl mx-auto">
+      <!-- Header -->
+      <div class="mb-6">
+        <h1 class="text-3xl font-bold text-gray-800 mb-2">📬 Notifications</h1>
+        <p class="text-gray-600 text-sm">Click a notification to mark it as read</p>
+      </div>
+
+      <!-- Filter Buttons -->
+      <div class="mb-6 flex flex-wrap gap-2">
+        <button onclick="filterByType('All')" class="filter-btn px-4 py-2 rounded-lg font-medium bg-blue-600 text-white transition" data-filter="All">
+          All
+        </button>
+        <button onclick="filterByType('Placement')" class="filter-btn px-4 py-2 rounded-lg font-medium bg-white border text-gray-700 hover:bg-gray-50 transition" data-filter="Placement">
+          Placement
+        </button>
+        <button onclick="filterByType('Result')" class="filter-btn px-4 py-2 rounded-lg font-medium bg-white border text-gray-700 hover:bg-gray-50 transition" data-filter="Result">
+          Result
+        </button>
+        <button onclick="filterByType('Event')" class="filter-btn px-4 py-2 rounded-lg font-medium bg-white border text-gray-700 hover:bg-gray-50 transition" data-filter="Event">
+          Event
+        </button>
+      </div>
+
+      <!-- Loading State -->
+      <div id="loading" class="hidden flex items-center justify-center p-8">
+        <div class="loader"></div>
+        <span class="ml-4 text-gray-600">Loading notifications...</span>
+      </div>
+
+      <!-- Error State -->
+      <div id="error" class="hidden p-4 bg-red-100 border border-red-400 text-red-700 rounded-lg mb-4"></div>
+
+      <!-- Notifications List -->
+      <div id="notifications-container" class="space-y-3">
+        <!-- Cards will be inserted here -->
+      </div>
+
+      <!-- Empty State -->
+      <div id="empty-state" class="hidden text-center p-8 bg-white rounded-lg text-gray-500">
+        No notifications found for this filter.
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = 'http://localhost:4000/api/notifications';
+    const STORAGE_KEY = 'readNotificationIds_v2';
+    let currentFilter = 'All';
+    let abortController = null;
+    let retryCount = 0;
+
+    // Initialize
+    document.addEventListener('DOMContentLoaded', () => {
+      console.log('🚀 App loaded. Fetching notifications...');
+      loadNotifications();
+    });
+
+    function getReadIds() {
+      try {
+        const stored = localStorage.getItem(STORAGE_KEY);
+        return new Set(stored ? JSON.parse(stored) : []);
+      } catch {
+        return new Set();
+      }
+    }
+
+    function saveReadIds(set) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(set)));
+      } catch (e) {
+        console.error('Failed to save read IDs', e);
+      }
+    }
+
+    function getId(item) {
+      return item.ID || item.id || item.notification_id || `${item.Type || item.notification_type}_${item.Timestamp || item.createdAt}`;
+    }
+
+    async function loadNotifications() {
+      // Cancel previous request if any
+      if (abortController) abortController.abort();
+      abortController = new AbortController();
+
+      const loading = document.getElementById('loading');
+      const error = document.getElementById('error');
+      const container = document.getElementById('notifications-container');
+      const emptyState = document.getElementById('empty-state');
+
+      loading.classList.remove('hidden');
+      error.classList.add('hidden');
+      container.innerHTML = '';
+      emptyState.classList.add('hidden');
+
+      try {
+        const params = new URLSearchParams({
+          limit: '20',
+          page: '1'
+        });
+
+        if (currentFilter !== 'All') {
+          params.set('notification_type', currentFilter);
+        }
+
+        const url = `${API_BASE}?${params.toString()}`;
+        console.log('📡 Fetching from:', url);
+
+        const response = await fetch(url, {
+          signal: abortController.signal,
+          headers: { 
+            'Accept': 'application/json',
+            'Content-Type': 'application/json'
+          },
+          mode: 'cors'
+        });
+
+        console.log('📨 Response status:', response.status);
+
+        if (!response.ok) {
+          const errorText = await response.text();
+          console.error('Response error:', errorText);
+          throw new Error(`Server error ${response.status}: ${errorText}`);
+        }
+
+        const data = await response.json();
+        console.log('✅ Data received:', data);
+        
+        const items = data.data || data || [];
+
+        loading.classList.add('hidden');
+
+        if (!Array.isArray(items) || items.length === 0) {
+          console.log('ℹ️ No notifications found');
+          emptyState.classList.remove('hidden');
+          return;
+        }
+
+        console.log(`📝 Found ${items.length} notifications`);
+        const readIds = getReadIds();
+        items.forEach(item => {
+          const card = createNotificationCard(item, readIds);
+          container.appendChild(card);
+        });
+
+      } catch (err) {
+        loading.classList.add('hidden');
+        if (err.name === 'AbortError') {
+          console.log('Request cancelled');
+          return;
+        }
+        
+        console.error('❌ Fetch error:', err);
+        error.textContent = `Error: ${err.message}. Ensure backend is running: http://localhost:4000`;
+        error.classList.remove('hidden');
+      }
+    }
+
+    function createNotificationCard(item, readIds) {
+      const id = getId(item);
+      const isRead = readIds.has(id);
+      const type = item.Type || item.notification_type || 'Unknown';
+      const title = item.Title || item.title || item.heading || type;
+      const message = item.Message || item.message || item.body || item.description || 'No details available';
+      const date = item.Timestamp || item.createdAt || item.created_at || item.timestamp || 'No date';
+
+      const card = document.createElement('div');
+      card.className = 'notification-card p-4 bg-white rounded-lg shadow cursor-pointer flex justify-between items-start hover:shadow-lg';
+      card.onclick = () => markAsRead(id);
+
+      const content = document.createElement('div');
+      content.className = 'flex-1';
+
+      const titleEl = document.createElement('h3');
+      titleEl.className = 'font-semibold text-gray-800';
+      titleEl.textContent = title;
+      content.appendChild(titleEl);
+
+      const messageEl = document.createElement('p');
+      messageEl.className = 'text-sm text-gray-600 mt-2';
+      messageEl.textContent = message;
+      content.appendChild(messageEl);
+
+      const metaEl = document.createElement('div');
+      metaEl.className = 'mt-3 flex gap-2 items-center';
+
+      const typeBadge = document.createElement('span');
+      typeBadge.className = 'text-xs px-2 py-1 bg-blue-100 text-blue-700 rounded font-medium';
+      typeBadge.textContent = type;
+      metaEl.appendChild(typeBadge);
+
+      const dateEl = document.createElement('span');
+      dateEl.className = 'text-xs text-gray-500';
+      dateEl.textContent = date;
+      metaEl.appendChild(dateEl);
+
+      content.appendChild(metaEl);
+      card.appendChild(content);
+
+      // New badge
+      if (!isRead) {
+        const badge = document.createElement('div');
+        badge.className = 'badge-new w-3 h-3 bg-blue-500 rounded-full ml-4 flex-shrink-0';
+        badge.title = 'Unread';
+        card.appendChild(badge);
+      }
+
+      return card;
+    }
+
+    function markAsRead(id) {
+      const readIds = getReadIds();
+      readIds.add(id);
+      saveReadIds(readIds);
+      loadNotifications(); // Refresh to remove badge
+    }
+
+    function filterByType(type) {
+      currentFilter = type;
+
+      // Update button styles
+      document.querySelectorAll('.filter-btn').forEach(btn => {
+        if (btn.getAttribute('data-filter') === type) {
+          btn.classList.add('bg-blue-600', 'text-white');
+          btn.classList.remove('bg-white', 'border', 'text-gray-700', 'hover:bg-gray-50');
+        } else {
+          btn.classList.remove('bg-blue-600', 'text-white');
+          btn.classList.add('bg-white', 'border', 'text-gray-700', 'hover:bg-gray-50');
+        }
+      });
+
+      loadNotifications();
+    }
+  </script>
+</body>
+</html>
